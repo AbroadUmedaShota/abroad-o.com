@@ -170,7 +170,8 @@ try {
     const reference = baseline[pageName][width];
     if (geometry.jquery !== '3.7.1' || !geometry.bootstrap) throw new Error(`${pageName}.html failed to initialize the local legacy core.`);
     if (writeScreenshots && ['about', 'aggregate', 'input'].includes(pageName)) await page.screenshot({ path: path.join(screenshots, `${pageName}-${width}.png`), fullPage: true });
-    if (geometry.overflow > reference.overflow + 1) {
+    const maxOverflow = reference.overflow + (reference.overflowTolerance ?? 1);
+    if (geometry.overflow > maxOverflow) {
       const offenders = await page.evaluate(() => [...document.querySelectorAll('body *')].map((node) => {
         const rect = node.getBoundingClientRect();
         return { selector: `${node.tagName.toLowerCase()}${node.id ? `#${node.id}` : ''}${[...node.classList].slice(0, 2).map((name) => `.${name}`).join('')}`, left: rect.left, right: rect.right, width: rect.width };
