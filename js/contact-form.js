@@ -7,6 +7,7 @@
     }
 
     const apiBaseUrl = String(form.dataset.contactApi || '').replace(/\/$/, '');
+    const credentials = apiBaseUrl === '/__hp_preview/contact' ? 'same-origin' : 'omit';
     const formFeedback = document.getElementById('form-feedback');
     const emailField = document.getElementById('email');
     const phoneField = document.getElementById('phone');
@@ -107,7 +108,7 @@
                 method: 'GET',
                 mode: 'cors',
                 cache: 'no-store',
-                credentials: 'omit'
+                credentials
             }),
             loadTurnstileScript()
         ]);
@@ -239,7 +240,7 @@
                 method: 'POST',
                 mode: 'cors',
                 cache: 'no-store',
-                credentials: 'omit',
+                credentials,
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });

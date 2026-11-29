@@ -10,3 +10,10 @@ _site/
 .clasp.json
 .dev.vars
 .dev.vars.*
+/.next/
+/.next-hp/
+/out-next/
+/out-preview/
+/out/
+/next-env.d.ts
+/app/site-content.generated.json
