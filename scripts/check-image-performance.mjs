@@ -40,8 +40,7 @@ const cases = [
     ...squareServiceImages,
     image('image/data-img2.png', 'SPEED ADのWEBアンケート作成画面', 512, 512),
     image('image/service_61.png', 'テキスト入力サービス', 512, 512),
-    image('image/service_71.png', 'テープ起こしサービス', 512, 512),
-    image('image/service_51.png', 'サクッと経理サービス', 512, 512)
+    image('image/service_71.png', 'テープ起こしサービス', 512, 512)
   ]],
   ['speed-ad.html', [
     image('/image/rogo.png', 'アブロードアウトソーシング株式会社のロゴ', 852, 165),
