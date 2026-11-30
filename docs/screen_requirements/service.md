@@ -24,8 +24,6 @@ This page provides a comprehensive overview of all services offered by Abroad Ou
         *   **"出版・編集プロダクション専用サービス" (Services for Publishing/Editing Productions):** Highlights services tailored for publishing and editing companies:
             *   テキスト入力 (Text Input) - Links to `input.html`.
             *   テープ起こし (Tape Transcription) - Links to `input.html`.
-        *   **"その他サービス" (Other Services):** Features additional services:
-            *   サクッと経理 (Sakutto Keiri - Quick Accounting) - Links to an external site `https://www.abroad-o.biz/`.
     *   **Call to Action Section:** A large button labeled "≪　お問合わせはこちら　≫" (Inquire Here) that links to `form.html`.
 *   **Footer:** (Consistent with other pages) Contains copyright information and a "scroll-to-top" button.
 
@@ -33,7 +31,7 @@ This page provides a comprehensive overview of all services offered by Abroad Ou
 *   **Responsive Navigation:** The navigation bar adapts to different screen sizes, collapsing into a hamburger menu on mobile devices.
 *   **Smooth Scrolling:** Enabled for internal page links.
 *   **Scroll-to-Top Button:** A button appears upon scrolling down, allowing users to quickly return to the top of the page.
-*   **Service Navigation:** Buttons link to various detailed service pages and an external accounting service.
+*   **Service Navigation:** Buttons link to the detailed service pages.
 *   **Inquiry Form Link:** A direct link to `form.html` for inquiries.
 *   **Modal Window:** Includes a modal (`myModal`) for embedding Google Forms, consistent with other service pages.
 
