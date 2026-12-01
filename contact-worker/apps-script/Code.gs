@@ -14,6 +14,8 @@ const CONTACT_HEADERS = [
 ];
 
 const CONTACT_AUTOREPLY_RANGE_NAME = 'CONTACT_AUTOREPLY_PUBLISHED';
+const CONTACT_MAIL_SUBJECT = '【Abroad】お問い合わせありがとうございます';
+const CONTACT_SERVICE_NUMBER_LINE = 'サービス番号：ABOHPQF2024';
 const CONTACT_AUTOREPLY_SUBJECT_MAX = 150;
 const CONTACT_AUTOREPLY_BODY_MAX = 20000;
 const CONTACT_AUTOREPLY_PLACEHOLDERS = [
@@ -37,9 +39,14 @@ function authorizeContactReceiver() {
   const effectiveUserAvailable = Boolean(Session.getEffectiveUser().getEmail());
   const remainingDailyMailQuota = MailApp.getRemainingDailyQuota();
   SpreadsheetApp.getActiveSpreadsheet();
+  const gmailSendAuthorized = ScriptApp.getAuthorizationInfo(
+    ScriptApp.AuthMode.FULL,
+    ['https://www.googleapis.com/auth/gmail.send'],
+  ).getAuthorizationStatus() === ScriptApp.AuthorizationStatus.NOT_REQUIRED;
   return {
-    ok: effectiveUserAvailable,
+    ok: effectiveUserAvailable && gmailSendAuthorized,
     remainingDailyMailQuota: remainingDailyMailQuota,
+    gmailSendAuthorized: gmailSendAuthorized,
   };
 }
 
@@ -237,7 +244,7 @@ function validatePayload_(payload) {
   if (!fields.enterprise || !fields.name || !fields.email || !fields.phone || !fields.inquiryDetails) {
     throw new Error('required_field_missing');
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(fields.email) || /[\r\n]/.test(fields.email)) {
+  if (!isMailAddress_(fields.email)) {
     throw new Error('invalid_email');
   }
 }
@@ -293,7 +300,7 @@ function resumeDelivery_(properties, payload, sheet, rowNumber, deliveryState) {
   const notification = deliverMailChannel_(
     sheet,
     rowNumber,
-    10,
+    { column: 10, requestId: payload.requestId, channel: 'internal_notification' },
     deliveryState[0],
     propertyIsTrue_(properties, 'CONTACT_NOTIFY_ENABLED') && payload.controls.notificationEnabled === true,
     function () { sendInternalNotification_(properties, payload, sheet, rowNumber); }
@@ -301,7 +308,7 @@ function resumeDelivery_(properties, payload, sheet, rowNumber, deliveryState) {
   const autoReply = deliverMailChannel_(
     sheet,
     rowNumber,
-    11,
+    { column: 11, requestId: payload.requestId, channel: 'customer_auto_reply' },
     deliveryState[1],
     propertyIsTrue_(properties, 'CONTACT_AUTOREPLY_ENABLED') && payload.controls.autoReplyEnabled === true,
     function () { sendAutoReply_(properties, payload); }
@@ -309,7 +316,8 @@ function resumeDelivery_(properties, payload, sheet, rowNumber, deliveryState) {
   return { requiresReview: notification.requiresReview || autoReply.requiresReview };
 }
 
-function deliverMailChannel_(sheet, rowNumber, column, state, enabled, send) {
+function deliverMailChannel_(sheet, rowNumber, delivery, state, enabled, send) {
+  const column = delivery.column;
   if (state === '送信中' || state === '結果不明') {
     return { requiresReview: true };
   }
@@ -324,6 +332,7 @@ function deliverMailChannel_(sheet, rowNumber, column, state, enabled, send) {
       setDeliveryState_(sheet, rowNumber, column, '停止');
       return { requiresReview: false };
     } catch (error) {
+      logDeliveryFailure_(delivery, 'before_send_state', 'stop_state_save_failed');
       return { requiresReview: true };
     }
   }
@@ -331,7 +340,8 @@ function deliverMailChannel_(sheet, rowNumber, column, state, enabled, send) {
   try {
     setDeliveryState_(sheet, rowNumber, column, '送信中');
   } catch (error) {
-    // No mail has been handed to MailApp. An operator may reset a confirmed-
+    logDeliveryFailure_(delivery, 'before_send_state', 'sending_state_save_failed');
+    // No message has been submitted to the mail service. An operator may reset a confirmed-
     // unsent row to 待機, after checking the actual sheet state.
     return { requiresReview: true };
   }
@@ -339,7 +349,8 @@ function deliverMailChannel_(sheet, rowNumber, column, state, enabled, send) {
   try {
     send();
   } catch (error) {
-    markDeliveryResultUnknown_(sheet, rowNumber, column);
+    logDeliveryFailure_(delivery, 'send', deliveryFailureCode_(error));
+    markDeliveryResultUnknown_(sheet, rowNumber, delivery);
     return { requiresReview: true };
   }
 
@@ -347,7 +358,8 @@ function deliverMailChannel_(sheet, rowNumber, column, state, enabled, send) {
     setDeliveryState_(sheet, rowNumber, column, '完了');
     return { requiresReview: false };
   } catch (error) {
-    markDeliveryResultUnknown_(sheet, rowNumber, column);
+    logDeliveryFailure_(delivery, 'after_send_state', 'completed_state_save_failed');
+    markDeliveryResultUnknown_(sheet, rowNumber, delivery);
     return { requiresReview: true };
   }
 }
@@ -357,12 +369,48 @@ function setDeliveryState_(sheet, rowNumber, column, state) {
   SpreadsheetApp.flush();
 }
 
-function markDeliveryResultUnknown_(sheet, rowNumber, column) {
+function markDeliveryResultUnknown_(sheet, rowNumber, delivery) {
   try {
-    setDeliveryState_(sheet, rowNumber, column, '結果不明');
+    setDeliveryState_(sheet, rowNumber, delivery.column, '結果不明');
   } catch (error) {
+    logDeliveryFailure_(delivery, 'after_send_state', 'unknown_state_save_failed');
     // Keep the persisted 送信中 state when the ambiguity marker cannot be saved.
   }
+}
+
+function deliveryFailureCode_(error) {
+  // Advanced services may expose only a human-readable error. Classify a Gmail
+  // error only when an unambiguous structured Google API reason is available.
+  if (error && error.message === 'gmail_send_receipt_missing') {
+    return 'gmail_send_receipt_missing';
+  }
+  if (error && Array.isArray(error.details)) {
+    for (const detail of error.details) {
+      if (!detail || detail['@type'] !== 'type.googleapis.com/google.rpc.ErrorInfo'
+          || detail.domain !== 'googleapis.com' || !detail.metadata
+          || detail.metadata.service !== 'gmail.googleapis.com') {
+        continue;
+      }
+      if (detail.reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT') {
+        return 'gmail_send_scope_missing';
+      }
+      if (detail.reason === 'SERVICE_DISABLED') {
+        return 'gmail_api_disabled';
+      }
+    }
+  }
+  return 'send_failed';
+}
+
+function logDeliveryFailure_(delivery, stage, code) {
+  // The request ID was checked by validatePayload_. Never log provider errors.
+  console.error(JSON.stringify({
+    event: 'contact_delivery',
+    requestId: String(delivery.requestId),
+    channel: delivery.channel,
+    stage: stage,
+    code: code,
+  }));
 }
 
 function payloadFingerprint_(payload, secret) {
@@ -380,7 +428,6 @@ function sendInternalNotification_(properties, payload, sheet, rowNumber) {
 
   const fields = payload.fields;
   const rowUrl = sheet.getParent().getUrl() + '#gid=' + sheet.getSheetId() + '&range=A' + rowNumber;
-  const subject = '[abroad-o.com 問い合わせ受付] ' + safeSubjectPart_(fields.enterprise) + ' / ' + safeSubjectPart_(fields.name);
   const body = [
     'Webサイトから問い合わせを受け付けました。',
     '',
@@ -397,15 +444,10 @@ function sendInternalNotification_(properties, payload, sheet, rowNumber) {
     '',
     '回答行: ' + rowUrl,
     '',
-    'サービス番号：ABOHPQF2024',
+    CONTACT_SERVICE_NUMBER_LINE,
   ].join('\n');
 
-  MailApp.sendEmail({
-    to: recipients.join(','),
-    subject: subject,
-    body: body,
-    name: properties.getProperty('CONTACT_FROM_NAME') || 'Webサイト問い合わせ',
-  });
+  sendContactMail_(recipients, body, properties.getProperty('CONTACT_FROM_NAME') || 'Webサイト問い合わせ');
 }
 
 function sendAutoReply_(properties, payload) {
@@ -427,17 +469,52 @@ function sendAutoReply_(properties, payload) {
     '{{住所}}': fields.address,
     '{{お問い合わせ内容}}': fields.inquiryDetails,
   };
-  const subject = renderMailTemplate_(template.subject, replacements)
-    .replace(/[\r\n]+/g, ' ')
-    .slice(0, CONTACT_AUTOREPLY_SUBJECT_MAX);
-  const body = renderMailTemplate_(template.body, replacements);
+  const templateBody = template.body.replace(/\r\n|\r/g, '\n');
+  const bodyWithServiceNumber = templateBody.split('\n').some(function (line) {
+    return line.trim() === CONTACT_SERVICE_NUMBER_LINE;
+  }) ? templateBody : templateBody.trimEnd() + '\n\n' + CONTACT_SERVICE_NUMBER_LINE;
+  const body = renderMailTemplate_(bodyWithServiceNumber, replacements);
 
-  MailApp.sendEmail({
-    to: fields.email,
-    subject: subject,
-    body: body,
-    name: properties.getProperty('CONTACT_FROM_NAME') || 'アブロードアウトソーシング株式会社',
-  });
+  sendContactMail_(
+    [fields.email],
+    body,
+    properties.getProperty('CONTACT_FROM_NAME') || 'アブロードアウトソーシング株式会社',
+  );
+}
+
+function sendContactMail_(recipients, body, senderName) {
+  const address = 'info@abroad-o.com';
+  const encodedBody = Utilities.base64Encode(
+    body.replace(/\r\n|\r|\n/g, '\r\n'), Utilities.Charset.UTF_8,
+  );
+  const mime = [
+    'From: ' + encodeMailHeader_(senderName) + ' <' + address + '>',
+    'To: ' + recipients.map(function (recipient) { return '<' + recipient + '>'; }).join(', '),
+    'Reply-To: ' + address,
+    'Subject: ' + encodeMailHeader_(CONTACT_MAIL_SUBJECT),
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    (encodedBody.match(/.{1,76}/g) || []).join('\r\n'),
+  ].join('\r\n');
+  const sent = Gmail.Users.Messages.send({
+    raw: Utilities.base64EncodeWebSafe(mime, Utilities.Charset.UTF_8),
+  }, 'me');
+  if (!sent || typeof sent.id !== 'string' || !sent.id) {
+    throw new Error('gmail_send_receipt_missing');
+  }
+}
+
+function encodeMailHeader_(value) {
+  // 10 Unicode characters fit within the 75-character MIME encoded-word limit.
+  const characters = Array.from(value.replace(/[\r\n]/g, ' '));
+  const words = [];
+  for (let index = 0; index < characters.length; index += 10) {
+    const chunk = characters.slice(index, index + 10).join('');
+    words.push('=?UTF-8?B?' + Utilities.base64Encode(chunk, Utilities.Charset.UTF_8) + '?=');
+  }
+  return words.join('\r\n ');
 }
 
 function getPublishedAutoReplyTemplate_(properties) {
@@ -513,7 +590,7 @@ function renderMailTemplate_(template, replacements) {
 function defaultAutoReplyTemplate_() {
   return {
     version: 1,
-    subject: '【Abroad】お問い合わせありがとうございます',
+    subject: CONTACT_MAIL_SUBJECT,
     body: [
     '{{お名前}} 様',
     '',
@@ -560,7 +637,7 @@ function defaultAutoReplyTemplate_() {
     '',
     '※本メールは自動送信されています。',
     'このメールへの返信はお受けできませんので、あらかじめご了承ください。',
-    'サービス番号：ABOHPQF2024',
+    CONTACT_SERVICE_NUMBER_LINE,
     ].join('\n'),
   };
 }
@@ -575,15 +652,16 @@ function escapeSheetValue_(value) {
   return /^[=+\-@]/.test(text) ? "'" + text : text;
 }
 
-function safeSubjectPart_(value) {
-  return String(value || '').replace(/[\r\n]/g, ' ').slice(0, 80);
+function isMailAddress_(value) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value)
+    && !/[<>,:;()"\\[\]\x00-\x1f\x7f]/.test(value);
 }
 
 function splitEmailList_(value) {
   return String(value || '')
     .split(/[;,\n]/)
     .map(function (item) { return item.trim(); })
-    .filter(function (item) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(item); });
+    .filter(isMailAddress_);
 }
 
 function requireProperty_(properties, name) {

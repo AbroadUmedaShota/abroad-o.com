@@ -131,6 +131,12 @@ function createHarness(propertyOverrides = {}, options = {}) {
         return [...crypto.createHmac('sha256', secret).update(value).digest()]
           .map((byte) => (byte > 127 ? byte - 256 : byte));
       },
+      base64Encode(value) {
+        return Buffer.from(value, 'utf8').toString('base64');
+      },
+      base64EncodeWebSafe(value) {
+        return Buffer.from(value, 'utf8').toString('base64url');
+      },
     },
     PropertiesService: {
       getScriptProperties() {
@@ -180,12 +186,35 @@ function createHarness(propertyOverrides = {}, options = {}) {
       getRemainingDailyQuota() {
         return 1499;
       },
-      sendEmail(message) {
-        if (remainingMailFailures > 0) {
-          remainingMailFailures -= 1;
-          throw new Error('mail_send_failed');
-        }
-        sentEmails.push(message);
+    },
+    Gmail: {
+      Users: {
+        Messages: {
+          send({ raw }, user) {
+            assert.equal(user, 'me');
+            if (remainingMailFailures > 0) {
+              remainingMailFailures -= 1;
+              throw new Error('mail_send_failed');
+            }
+            const [header, mimeBody] = Buffer.from(raw, 'base64url').toString('utf8').split('\r\n\r\n');
+            const headers = Object.fromEntries(header.replace(/\r\n /g, ' ').split('\r\n').map((line) => {
+              const colon = line.indexOf(': ');
+              return [line.slice(0, colon), line.slice(colon + 2)];
+            }));
+            const decode = (text) => [...text.matchAll(/=\?UTF-8\?B\?([A-Za-z0-9+/=]+)\?=/g)]
+              .map(([, value]) => Buffer.from(value, 'base64').toString('utf8')).join('');
+            sentEmails.push({
+              to: headers.To.replace(/[<> ]/g, ''),
+              from: headers.From.match(/<([^>]+)>/)[1],
+              replyTo: headers['Reply-To'],
+              subject: decode(headers.Subject),
+              name: decode(headers.From),
+              body: Buffer.from(mimeBody, 'base64').toString('utf8').replace(/\r\n/g, '\n'),
+              contentType: headers['Content-Type'],
+            });
+            return { id: 'fake-message-' + sentEmails.length };
+          },
+        },
       },
     },
     ContentService: {
@@ -339,12 +368,13 @@ test('Apps Script receiver requires both signed controls and Script Properties f
   assert.equal(harness.rows[1][10], '停止');
 });
 
-test('Apps Script receiver sends notification and auto-reply when both production gates are enabled', () => {
+test('Apps Script includes the receipt row link only in the internal notification', () => {
   const harness = createHarness({
     CONTACT_NOTIFY_ENABLED: 'true',
     CONTACT_AUTOREPLY_ENABLED: 'true',
   });
-  const result = harness.context.doPost(signedEvent({}, {
+  const inquiry = '【ご相談内容、用途】\n' + 'これは折り返しを確認するための文章です。'.repeat(6) + '\n\n別の段落\n・補足';
+  const result = harness.context.doPost(signedEvent({ inquiryDetails: inquiry }, {
     notificationEnabled: true,
     autoReplyEnabled: true,
   }));
@@ -352,15 +382,21 @@ test('Apps Script receiver sends notification and auto-reply when both productio
   assert.deepEqual(JSON.parse(result.text), { ok: true });
   assert.equal(harness.sentEmails.length, 2);
   assert.equal(harness.sentEmails[0].to, 'operations@example.invalid');
-  assert.equal(
-    harness.sentEmails[0].subject,
-    '[abroad-o.com 問い合わせ受付] テスト株式会社 / テスト担当'
-  );
   assert.match(
     harness.sentEmails[0].body,
     /回答行: https:\/\/docs\.google\.com\/spreadsheets\/d\/test#gid=123&range=A2\n\nサービス番号：ABOHPQF2024$/
   );
   assert.equal(harness.sentEmails[1].to, 'visitor@example.net');
+  assert.doesNotMatch(harness.sentEmails[1].body, /回答行:|docs\.google\.com\/spreadsheets/);
+  for (const mail of harness.sentEmails) {
+    assert.equal(mail.from, 'info@abroad-o.com');
+    assert.equal(mail.replyTo, 'info@abroad-o.com');
+    assert.equal(mail.subject, '【Abroad】お問い合わせありがとうございます');
+    assert.equal(mail.contentType, 'text/plain; charset=UTF-8');
+    assert.ok(mail.body.includes(inquiry));
+    assert.equal(mail.body.match(/サービス番号：ABOHPQF2024/g).length, 1);
+  }
+  assert.equal(harness.rows[1][8], inquiry);
   assert.equal(harness.rows[1][9], '完了');
   assert.equal(harness.rows[1][10], '完了');
 });
@@ -483,7 +519,8 @@ test('Apps Script auto-reply renders the published spreadsheet template', () => 
   }));
 
   assert.equal(harness.sentEmails.length, 1);
-  assert.equal(harness.sentEmails[0].subject, '受付完了：テスト株式会社');
+  assert.equal(harness.sentEmails[0].subject, '【Abroad】お問い合わせありがとうございます');
+  assert.match(harness.sentEmails[0].body, /サービス番号：ABOHPQF2024$/);
   assert.match(harness.sentEmails[0].body, /受付日時=2026\/8\/3 9:00:00/);
   assert.match(harness.sentEmails[0].body, /一行目\n二行目に \{\{受付ID\}\} と記載/);
   assert.equal(harness.logs.some((entry) => entry.includes('template_fallback')), false);
